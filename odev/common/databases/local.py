@@ -4,6 +4,7 @@ import bz2
 import gzip
 import os
 import re
+import shlex
 import shutil
 import tempfile
 from collections.abc import Generator, Mapping
@@ -43,6 +44,9 @@ logger = logging.getLogger(__name__)
 
 ARCHIVE_DUMP = "dump.sql"
 ARCHIVE_FILESTORE = "filestore/"
+
+TABLE_NAME_RE = re.compile(r"[a-z_][a-z0-9_]*")
+MAX_TABLES_IN_DUMP_FILENAME = 3
 
 SQL_DUMP_IGNORE_LINES_NUMBER = 100
 SQL_DUMP_RESTRICT_BACKPORTS = [
@@ -529,12 +533,27 @@ class LocalDatabase(PostgresConnectorMixin, Database):
 
         tracker.stop()
 
-    def dump(self, filestore: bool = False, path: Path | None = None) -> Path:
+    def dump(self, filestore: bool = False, path: Path | None = None, tables: list[str] | None = None) -> Path:
+        if tables and filestore:
+            raise OdevError("The filestore cannot be included in a table-filtered dump")
+
+        if tables:
+            # Reject anything but plain lowercase identifiers before the names reach
+            # table_exists (f-string SQL) or the pg_dump shell command.
+            invalid = [table for table in tables if not TABLE_NAME_RE.fullmatch(table)]
+            if invalid:
+                raise OdevError(f"Invalid table name(s): {string.join_and(invalid)}")
+
+            missing = [table for table in tables if not self.table_exists(table)]
+            if missing:
+                raise OdevError(f"Table(s) {string.join_and(missing)} do not exist in database {self.name!r}")
+
         if path is None:
             path = self.odev.dumps_path
 
         path.mkdir(parents=True, exist_ok=True)
-        filename = self._get_dump_filename(filestore, suffix="neutralized" if self.neutralized else None)
+        suffix = ".".join(filter(None, ["neutralized" if self.neutralized else None, self._dump_tables_suffix(tables)]))
+        filename = self._get_dump_filename(filestore, suffix=suffix or None)
         file = path / filename
 
         if file.exists() and not self.console.confirm(f"File {file} already exists. Overwrite it?"):
@@ -551,7 +570,8 @@ class LocalDatabase(PostgresConnectorMixin, Database):
             temp_file = Path(temp_directory) / filename
 
             with progress.spinner(f"Dumping PostgreSQL database {self.name!r}"):
-                bash.execute(f"pg_dump -d {self.name} > {temp_file}")
+                pg_dump_tables = "".join(f" --table {shlex.quote(table)}" for table in tables or [])
+                bash.execute(f"pg_dump -d {shlex.quote(self.name)}{pg_dump_tables} > {shlex.quote(str(temp_file))}")
 
             if not filestore:
                 shutil.move(temp_file, file)
@@ -563,6 +583,14 @@ class LocalDatabase(PostgresConnectorMixin, Database):
                     shutil.make_archive((file.parent / file.stem).as_posix(), "zip", temp_directory_path)
 
         return file
+
+    def _dump_tables_suffix(self, tables: list[str] | None) -> str | None:
+        """Return a filename suffix describing a table-filtered dump."""
+        if not tables:
+            return None
+        if len(tables) <= MAX_TABLES_IN_DUMP_FILENAME:
+            return "+".join(tables)
+        return f"{len(tables)}-tables"
 
     def restore(self, file: Path):
         tracker = progress.Progress(download=True)

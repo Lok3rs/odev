@@ -226,11 +226,14 @@ class Database(OdevFrameworkMixin, ABC):
         """Neutralize the database and make it suitable for development."""
         raise NotImplementedError(f"Database neutralization not implemented for {self.platform.display} databases")
 
-    def dump(self, filestore: bool = False, path: Path | None = None) -> Path:
+    def dump(self, filestore: bool = False, path: Path | None = None, tables: list[str] | None = None) -> Path:
         """Generate a dump file for the database.
 
         :param filestore: Whether to include the filestore in the dump.
         :param path: The path to the dump file.
+        :param tables: If set, dump only the given tables (schema and data) instead of the whole
+            database. Referenced tables are not included; the dump may not restore into an
+            empty database.
         :return: The path to the dump file.
         :rtype: Path
         """

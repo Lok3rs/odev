@@ -508,6 +508,15 @@ class TestDatabaseCommands(OdevCommandTestCase):
 
         self.assertIn(f"dumped to {dump_file}", stdout)
 
+    def test_19_dump_tables(self):
+        """Command `odev dump --table` should pass the requested tables to the database dump."""
+        dump_file = self.run_path / f"{self.database_name}.sql"
+        with self.patch(LocalDatabase, "dump", return_value=dump_file) as dump:
+            stdout, _ = self.dispatch_command("dump", self.database_name, "--table", "ir_ui_view,ir_model_data")
+
+        dump.assert_called_once_with(filestore=False, tables=["ir_ui_view", "ir_model_data"])
+        self.assertIn(f"dumped to {dump_file}", stdout)
+
     # --------------------------------------------------------------------------
     # Test cases - additional database commands (error / guard paths)
     # --------------------------------------------------------------------------
@@ -543,6 +552,19 @@ class TestDatabaseCommands(OdevCommandTestCase):
             db = LocalDatabase(bare_name)
             if db.exists:
                 db.drop()
+
+    def test_94_dump_tables_filestore_exclusive(self):
+        """`odev dump` should reject --filestore combined with --table."""
+        with self.patch(LocalDatabase, "dump") as dump:
+            stdout, stderr = self.dispatch_command("dump", self.database_name, "-F", "-t", "ir_ui_view")
+
+        dump.assert_not_called()
+        self.assertIn("cannot be used together", stdout + stderr)
+
+    def test_95_dump_missing_table(self):
+        """`odev dump --table` should fail when a requested table does not exist in the database."""
+        stdout, stderr = self.dispatch_command("dump", self.database_name, "-t", "odev_no_such_table")
+        self.assertIn("do not exist", stdout + stderr)
 
     # --------------------------------------------------------------------------
     # Test cases - delete

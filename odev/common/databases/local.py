@@ -533,9 +533,23 @@ class LocalDatabase(PostgresConnectorMixin, Database):
 
         tracker.stop()
 
-    def dump(self, filestore: bool = False, path: Path | None = None, tables: list[str] | None = None) -> Path:
+    def dump(
+        self,
+        filestore: bool = False,
+        path: Path | None = None,
+        tables: list[str] | None = None,
+        where: Mapping[str, str] | None = None,
+    ) -> Path:
         if tables and filestore:
             raise OdevError("The filestore cannot be included in a table-filtered dump")
+
+        if where and not tables:
+            raise OdevError("Row filters require an explicit list of tables to dump")
+
+        if where:
+            unknown = [table for table in where if table not in (tables or [])]
+            if unknown:
+                raise OdevError(f"Row filter(s) for table(s) {string.join_and(unknown)} not in the tables to dump")
 
         if tables:
             # Reject anything but plain lowercase identifiers before the names reach
@@ -571,7 +585,18 @@ class LocalDatabase(PostgresConnectorMixin, Database):
 
             with progress.spinner(f"Dumping PostgreSQL database {self.name!r}"):
                 pg_dump_tables = "".join(f" --table {shlex.quote(table)}" for table in tables or [])
+                pg_dump_tables += "".join(f" --exclude-table-data {shlex.quote(table)}" for table in where or [])
                 bash.execute(f"pg_dump -d {shlex.quote(self.name)}{pg_dump_tables} > {shlex.quote(str(temp_file))}")
+
+                # Row-filtered tables are dumped schema-only by pg_dump above; their data is
+                # appended as COPY blocks so the file stays restorable with plain psql.
+                for table, condition in (where or {}).items():
+                    copy_sql = f"COPY (SELECT * FROM {table} WHERE {condition}) TO STDOUT"
+                    bash.execute(
+                        f"(echo 'COPY public.{table} FROM stdin;'"
+                        f" && psql -d {shlex.quote(self.name)} -c {shlex.quote(copy_sql)}"
+                        f" && echo '\\.') >> {shlex.quote(str(temp_file))}"
+                    )
 
             if not filestore:
                 shutil.move(temp_file, file)

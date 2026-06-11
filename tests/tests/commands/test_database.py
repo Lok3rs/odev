@@ -4,6 +4,7 @@ from unittest.mock import PropertyMock, patch
 from odev.common.commands.odoobin import TEMPLATE_SUFFIX as ODOO_DB_TEMPLATE_SUFFIX
 from odev.common.connectors.git import GitConnector
 from odev.common.databases import LocalDatabase, Repository
+from odev.common.errors import OdevError
 from odev.common.odoobin import OdoobinProcess
 
 from tests.fixtures import OdevCommandTestCase
@@ -517,6 +518,23 @@ class TestDatabaseCommands(OdevCommandTestCase):
         dump.assert_called_once_with(filestore=False, tables=["ir_ui_view", "ir_model_data"])
         self.assertIn(f"dumped to {dump_file}", stdout)
 
+    def test_20_dump_where(self):
+        """LocalDatabase.dump should keep only rows matching the `where` filter for that table."""
+        database = LocalDatabase(self.database_name)
+        database.query("CREATE TABLE odev_dump_filter (id int, keep boolean)")
+        database.query("INSERT INTO odev_dump_filter VALUES (1, true), (2, false)")
+        try:
+            dump_file = database.dump(
+                path=self.run_path, tables=["odev_dump_filter"], where={"odev_dump_filter": "keep"}
+            )
+            content = dump_file.read_text(encoding="utf-8")
+        finally:
+            database.query("DROP TABLE odev_dump_filter")
+
+        self.assertIn("COPY public.odev_dump_filter FROM stdin;", content)
+        self.assertIn("1\tt", content)
+        self.assertNotIn("2\tf", content)
+
     # --------------------------------------------------------------------------
     # Test cases - additional database commands (error / guard paths)
     # --------------------------------------------------------------------------
@@ -565,6 +583,16 @@ class TestDatabaseCommands(OdevCommandTestCase):
         """`odev dump --table` should fail when a requested table does not exist in the database."""
         stdout, stderr = self.dispatch_command("dump", self.database_name, "-t", "odev_no_such_table")
         self.assertIn("do not exist", stdout + stderr)
+
+    def test_96_dump_where_requires_tables(self):
+        """`LocalDatabase.dump` should reject row filters that do not match the tables to dump."""
+        database = LocalDatabase(self.database_name)
+
+        with self.assertRaisesRegex(OdevError, "Row filters require"):
+            database.dump(path=self.run_path, where={"ir_ui_view": "1 = 1"})
+
+        with self.assertRaisesRegex(OdevError, "not in the tables to dump"):
+            database.dump(path=self.run_path, tables=["ir_ui_view"], where={"other_table": "1 = 1"})
 
     # --------------------------------------------------------------------------
     # Test cases - delete

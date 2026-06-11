@@ -675,7 +675,7 @@ class OdoobinProcess(OdevFrameworkMixin):
             logger.warning("No version specified, skipping PostgreSQL version check")
             return
 
-        if self.version >= OdooVersion("19.0") and psql_version < Version("16.0"):
+        if self.version >= OdooVersion("19.0") and psql_version < Version("15.0"):
             raise OdevError(f"Odoo {self.version} requires PostgreSQL 16 or higher, current version is {psql_version}")
 
     def prepare_npm(self):
